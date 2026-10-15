@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>GolfRange</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="GolfRange">
+  <meta name="theme-color" content="#0b3d1f">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="icon" type="image/png" href="icon-180.png">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    :root {
+      --bg: #0b3d1f;
+      --panel: rgba(10, 20, 14, 0.88);
+      --text: #ffffff;
+      --muted: #b9c8bd;
+      --accent: #ffd23f;
+      --target: #ff3b30;
+      --me: #0a84ff;
+    }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+    #map { position: absolute; inset: 0; background: #1b2a1f; }
+
+    .controls {
+      position: absolute;
+      top: calc(env(safe-area-inset-top) + 12px);
+      right: calc(env(safe-area-inset-right) + 12px);
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .controls button {
+      width: 52px;
+      height: 52px;
+      border: 0;
+      border-radius: 14px;
+      background: var(--panel);
+      color: var(--text);
+      font-size: 24px;
+      line-height: 1;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+      -webkit-tap-highlight-color: transparent;
+    }
+    .controls button:active { transform: scale(0.94); }
+    .controls button:disabled { opacity: 0.4; }
+
+    .status {
+      position: absolute;
+      top: calc(env(safe-area-inset-top) + 12px);
+      left: calc(env(safe-area-inset-left) + 12px);
+      right: calc(env(safe-area-inset-right) + 76px);
+      z-index: 1000;
+      pointer-events: none;
+    }
+    .status span {
+      display: inline-block;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: var(--panel);
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .status span.warn { color: var(--accent); }
+
+    .panel {
+      position: absolute;
+      left: calc(env(safe-area-inset-left) + 12px);
+      right: calc(env(safe-area-inset-right) + 12px);
+      bottom: calc(env(safe-area-inset-bottom) + 12px);
+      z-index: 1000;
+      padding: 14px 18px;
+      border-radius: 18px;
+      background: var(--panel);
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+      text-align: center;
+    }
+    .panel .hint { color: var(--muted); font-size: 16px; }
+    .panel .main { font-size: 56px; font-weight: 700; color: var(--accent); line-height: 1.05; font-variant-numeric: tabular-nums; }
+    .panel .main small { font-size: 22px; font-weight: 600; margin-left: 4px; }
+    .panel .sub { display: flex; justify-content: center; gap: 24px; margin-top: 4px; font-size: 22px; font-variant-numeric: tabular-nums; }
+    .panel .sub small { color: var(--muted); font-size: 15px; margin-left: 3px; }
+
+    .me-dot {
+      width: 18px; height: 18px; border-radius: 50%;
+      background: var(--me); border: 3px solid #fff;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+      box-sizing: border-box;
+    }
+    .target-pin {
+      width: 26px; height: 26px; border-radius: 50%;
+      background: var(--target); border: 3px solid #fff;
+      box-shadow: 0 0 8px rgba(0, 0, 0, 0.7);
+      box-sizing: border-box;
+    }
+    .leaflet-control-attribution { font-size: 9px; opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="status"><span id="status">Recherche GPS…</span></div>
+
+  <div class="controls">
+    <button id="btn-center" type="button" aria-label="Me centrer" title="Me centrer">◎</button>
+    <button id="btn-clear" type="button" aria-label="Effacer la cible" title="Effacer la cible" disabled>✕</button>
+  </div>
+
+  <div class="panel" id="panel">
+    <div class="hint">Touchez la carte pour placer une cible</div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const M_TO_YD = 1.09361;
+    const M_TO_FT = 3.28084;
+
+    const map = L.map('map', {
+      zoomControl: false,
+      maxZoom: 21,
+      tap: true,
+    }).setView([46.8, -71.2], 15);
+
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxNativeZoom: 19,
+      maxZoom: 21,
+      attribution: 'Imagerie © Esri, Maxar, Earthstar Geographics',
+    }).addTo(map);
+
+    const statusEl = document.getElementById('status');
+    const panelEl = document.getElementById('panel');
+    const btnCenter = document.getElementById('btn-center');
+    const btnClear = document.getElementById('btn-clear');
+
+    let me = null;          // L.LatLng de la position actuelle
+    let meMarker = null;
+    let accuracyCircle = null;
+    let target = null;      // L.Marker de la cible
+    let line = null;
+    let centeredOnce = false;
+
+    function setStatus(text, warn) {
+      statusEl.textContent = text;
+      statusEl.className = warn ? 'warn' : '';
+    }
+
+    function render() {
+      if (!target) {
+        panelEl.innerHTML = '<div class="hint">Touchez la carte pour placer une cible</div>';
+        return;
+      }
+      if (!me) {
+        panelEl.innerHTML = '<div class="hint">Cible placée — en attente de votre position GPS</div>';
+        return;
+      }
+      const d = map.distance(me, target.getLatLng());
+      panelEl.innerHTML =
+        '<div class="main">' + Math.round(d * M_TO_YD) + '<small>yd</small></div>' +
+        '<div class="sub">' +
+          '<div>' + Math.round(d) + '<small>m</small></div>' +
+          '<div>' + Math.round(d * M_TO_FT) + '<small>pi</small></div>' +
+        '</div>';
+    }
+
+    function updateLine() {
+      if (me && target) {
+        const pts = [me, target.getLatLng()];
+        if (line) line.setLatLngs(pts);
+        else line = L.polyline(pts, { color: '#ffffff', weight: 2, dashArray: '6 6', interactive: false }).addTo(map);
+      } else if (line) {
+        line.remove();
+        line = null;
+      }
+    }
+
+    function refresh() {
+      updateLine();
+      render();
+    }
+
+    function placeTarget(latlng) {
+      if (target) {
+        target.setLatLng(latlng);
+      } else {
+        target = L.marker(latlng, {
+          draggable: true,
+          icon: L.divIcon({ className: '', html: '<div class="target-pin"></div>', iconSize: [26, 26], iconAnchor: [13, 13] }),
+        }).addTo(map);
+        target.on('drag', refresh);
+        btnClear.disabled = false;
+      }
+      refresh();
+    }
+
+    map.on('click', (e) => placeTarget(e.latlng));
+
+    btnClear.addEventListener('click', () => {
+      if (target) { target.remove(); target = null; }
+      btnClear.disabled = true;
+      refresh();
+    });
+
+    btnCenter.addEventListener('click', () => {
+      if (me) map.setView(me, Math.max(map.getZoom(), 17));
+      else setStatus('Position pas encore disponible', true);
+    });
+
+    function onPosition(pos) {
+      me = L.latLng(pos.coords.latitude, pos.coords.longitude);
+      const acc = pos.coords.accuracy;
+
+      if (!meMarker) {
+        meMarker = L.marker(me, {
+          interactive: false,
+          icon: L.divIcon({ className: '', html: '<div class="me-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }),
+        }).addTo(map);
+        accuracyCircle = L.circle(me, { radius: acc, color: '#0a84ff', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
+      } else {
+        meMarker.setLatLng(me);
+        accuracyCircle.setLatLng(me).setRadius(acc);
+      }
+
+      if (!centeredOnce) {
+        map.setView(me, 18);
+        centeredOnce = true;
+      }
+
+      setStatus('Précision ±' + Math.round(acc) + ' m', acc > 15);
+      refresh();
+    }
+
+    function onError(err) {
+      if (err.code === err.PERMISSION_DENIED) {
+        setStatus('Localisation refusée — Réglages › Confidentialité › Service de localisation › Safari : « Lorsque l’app est active »', true);
+      } else if (err.code === err.TIMEOUT) {
+        setStatus('GPS lent… nouvelle tentative', true);
+      } else {
+        setStatus('Position indisponible', true);
+      }
+    }
+
+    if (!('geolocation' in navigator)) {
+      setStatus('GPS non supporté par ce navigateur', true);
+    } else if (!window.isSecureContext) {
+      setStatus('Le GPS exige une adresse https://', true);
+    } else {
+      navigator.geolocation.watchPosition(onPosition, onError, {
+        enableHighAccuracy: true,
+        maximumAge: 2000,
+        timeout: 20000,
+      });
+    }
+  </script>
+</body>
+</html>
