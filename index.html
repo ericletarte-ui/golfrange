@@ -94,6 +94,8 @@
     .panel .main small { font-size: 22px; font-weight: 600; margin-left: 4px; }
     .panel .sub { display: flex; justify-content: center; gap: 24px; margin-top: 4px; font-size: 22px; font-variant-numeric: tabular-nums; }
     .panel .sub small { color: var(--muted); font-size: 15px; margin-left: 3px; }
+    .panel .tap-hint { margin-top: 6px; color: var(--muted); font-size: 12px; }
+    .panel { -webkit-tap-highlight-color: transparent; cursor: pointer; }
 
     .me-dot {
       width: 18px; height: 18px; border-radius: 50%;
@@ -108,6 +110,8 @@
       box-sizing: border-box;
     }
     .leaflet-control-attribution { font-size: 9px; opacity: 0.7; }
+    /* Les tuiles se chevauchent d'un pixel (voir SeamlessTileLayer) : mélange normal, pas additif. */
+    .leaflet-container img.leaflet-tile { mix-blend-mode: normal; }
   </style>
 </head>
 <body>
@@ -126,20 +130,82 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script>
-    const M_TO_YD = 1.09361;
-    const M_TO_FT = 3.28084;
+    const UNITS = [
+      { id: 'yd', label: 'yd', factor: 1.09361 },
+      { id: 'm', label: 'm', factor: 1 },
+      { id: 'ft', label: 'pi', factor: 3.28084 },
+    ];
+    let savedUnit = null;
+    try { savedUnit = localStorage.getItem('golfrange-unit'); } catch (e) {}
+    let mainUnit = UNITS.find((u) => u.id === savedUnit) || UNITS[0];
+
+    const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer';
+    const MAX_ZOOM = 22;
+    // Écran Retina : on charge les tuiles du niveau suivant, affichées à demi-taille (2× plus de détails).
+    const RETINA_OFFSET = window.devicePixelRatio >= 2 ? 1 : 0;
 
     const map = L.map('map', {
       zoomControl: false,
-      maxZoom: 21,
+      maxZoom: MAX_ZOOM,
       tap: true,
     }).setView([46.8, -71.2], 15);
 
-    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-      maxNativeZoom: 19,
-      maxZoom: 21,
+    // Tuiles élargies d'un pixel pour masquer les fines lignes entre elles quand elles sont agrandies.
+    const SeamlessTileLayer = L.TileLayer.extend({
+      _initTile(tile) {
+        L.TileLayer.prototype._initTile.call(this, tile);
+        const size = this.getTileSize();
+        tile.style.width = size.x + 1 + 'px';
+        tile.style.height = size.y + 1 + 'px';
+      },
+    });
+
+    const imagery = new SeamlessTileLayer(ESRI + '/tile/{z}/{y}/{x}', {
+      tileSize: 256 >> RETINA_OFFSET,
+      zoomOffset: RETINA_OFFSET,
+      maxNativeZoom: 19 - RETINA_OFFSET,
+      maxZoom: MAX_ZOOM,
       attribution: 'Imagerie © Esri, Maxar, Earthstar Geographics',
     }).addTo(map);
+
+    // La résolution maximale de l'imagerie Esri varie selon l'endroit (19 à 23).
+    // On demande à Esri le niveau le plus détaillé disponible au centre de la carte.
+    const nativeZoomCache = {};
+    function tileXY(latlng, z) {
+      const n = 2 ** z;
+      const lat = latlng.lat * Math.PI / 180;
+      return {
+        x: Math.floor((latlng.lng + 180) / 360 * n),
+        y: Math.floor((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n),
+      };
+    }
+    async function hasTile(latlng, z) {
+      const t = tileXY(latlng, z);
+      try {
+        const res = await fetch(ESRI + '/tilemap/' + z + '/' + t.y + '/' + t.x + '/1/1');
+        const json = await res.json();
+        return json.data && json.data[0] === 1;
+      } catch (e) {
+        return false;
+      }
+    }
+    async function updateNativeZoom() {
+      const center = map.getCenter();
+      const area = tileXY(center, 15);
+      const key = area.x + '/' + area.y;
+      if (!(key in nativeZoomCache)) {
+        const levels = [23, 22, 21, 20];
+        const found = await Promise.all(levels.map((z) => hasTile(center, z)));
+        const i = found.indexOf(true);
+        nativeZoomCache[key] = i === -1 ? 19 : levels[i];
+      }
+      const native = nativeZoomCache[key] - RETINA_OFFSET;
+      if (imagery.options.maxNativeZoom !== native) {
+        imagery.options.maxNativeZoom = native;
+        imagery.redraw();
+      }
+    }
+    map.on('moveend', updateNativeZoom);
 
     const statusEl = document.getElementById('status');
     const panelEl = document.getElementById('panel');
@@ -168,13 +234,22 @@
         return;
       }
       const d = map.distance(me, target.getLatLng());
+      const others = UNITS.filter((u) => u !== mainUnit);
       panelEl.innerHTML =
-        '<div class="main">' + Math.round(d * M_TO_YD) + '<small>yd</small></div>' +
+        '<div class="main">' + Math.round(d * mainUnit.factor) + '<small>' + mainUnit.label + '</small></div>' +
         '<div class="sub">' +
-          '<div>' + Math.round(d) + '<small>m</small></div>' +
-          '<div>' + Math.round(d * M_TO_FT) + '<small>pi</small></div>' +
-        '</div>';
+          others.map((u) => '<div>' + Math.round(d * u.factor) + '<small>' + u.label + '</small></div>').join('') +
+        '</div>' +
+        '<div class="tap-hint">Touchez pour changer d’unité</div>';
     }
+
+    // Toucher le bandeau fait défiler l'unité principale (yd → m → pi).
+    panelEl.addEventListener('click', () => {
+      if (!me || !target) return;
+      mainUnit = UNITS[(UNITS.indexOf(mainUnit) + 1) % UNITS.length];
+      try { localStorage.setItem('golfrange-unit', mainUnit.id); } catch (e) {}
+      render();
+    });
 
     function updateLine() {
       if (me && target) {
