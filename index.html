@@ -44,7 +44,7 @@
       flex-direction: column;
       gap: 10px;
     }
-    .controls button, .status button {
+    .controls button {
       width: 52px;
       height: 52px;
       border: 0;
@@ -56,21 +56,8 @@
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
       -webkit-tap-highlight-color: transparent;
     }
-    .controls button:active, .status button:active { transform: scale(0.94); }
+    .controls button:active { transform: scale(0.94); }
     .controls button:disabled { opacity: 0.4; }
-    .status button[hidden] { display: none; }
-    #btn-source {
-      position: relative; overflow: hidden;
-      font-size: 17px; font-weight: 700;
-      touch-action: none; -webkit-touch-callout: none;
-    }
-    /* Remplissage visible pendant l'appui long */
-    #btn-source::after {
-      content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 0;
-      background: rgba(255, 255, 255, 0.45);
-    }
-    #btn-source.holding::after { height: 100%; transition: height 1s linear; }
-    #btn-source[aria-pressed="true"] { background: var(--accent); color: #1a1a1a; }
 
     .status {
       position: absolute;
@@ -79,11 +66,7 @@
       right: calc(env(safe-area-inset-right) + 76px);
       z-index: 1000;
       pointer-events: none;
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
     }
-    .status button { flex: none; pointer-events: auto; }
     .status span {
       display: inline-block;
       padding: 6px 10px;
@@ -134,10 +117,7 @@
 <body>
   <div id="map"></div>
 
-  <div class="status">
-    <button id="btn-source" type="button" aria-label="Photos du gouvernement du Québec" title="Maintenir pour changer de photos" aria-pressed="false">QC</button>
-    <span id="status">Recherche GPS…</span>
-  </div>
+  <div class="status"><span id="status">Recherche GPS…</span></div>
 
   <div class="controls">
     <button id="btn-center" type="button" aria-label="Me centrer" title="Me centrer">◎</button>
@@ -181,25 +161,19 @@
     });
 
     const ESRI_TILES = ESRI + '/tile/{z}/{y}/{x}?blankTile=false'; // 404 au lieu d'une tuile grise si l'image manque
-    const ESRI_CREDIT = 'Imagerie © Esri, Maxar, Earthstar Geographics';
-    const QC_TILES = 'https://servicesmatriciels.mern.gouv.qc.ca/erdas-iws/ogc/wmts/imagerie_continue/Imagerie_GQ/default/GoogleMapsCompatibleExt2:epsg:3857/{z}/{y}/{x}.jpg';
     const SAFE_ZOOM = 17; // niveau Esri disponible à peu près partout
 
     // Fond de secours, sous l'imagerie : visible seulement là où une tuile manque.
     L.tileLayer(ESRI_TILES, { maxNativeZoom: SAFE_ZOOM, maxZoom: MAX_ZOOM, zIndex: 1 }).addTo(map);
 
-    function makeImagery(url, nativeZoom, attribution) {
-      return new SeamlessTileLayer(url, {
-        tileSize: 256 >> RETINA_OFFSET,
-        zoomOffset: RETINA_OFFSET,
-        maxNativeZoom: nativeZoom - RETINA_OFFSET,
-        maxZoom: MAX_ZOOM,
-        zIndex: 2,
-        attribution,
-      });
-    }
-    const esriLayer = makeImagery(ESRI_TILES, 18, ESRI_CREDIT);
-    const qcLayer = makeImagery(QC_TILES, 20, 'Imagerie © Gouvernement du Québec (CC BY 4.0)');
+    const imagery = new SeamlessTileLayer(ESRI_TILES, {
+      tileSize: 256 >> RETINA_OFFSET,
+      zoomOffset: RETINA_OFFSET,
+      maxNativeZoom: 18 - RETINA_OFFSET,
+      maxZoom: MAX_ZOOM,
+      zIndex: 2,
+      attribution: 'Imagerie © Esri, Maxar, Earthstar Geographics',
+    }).addTo(map);
 
     function tileXY(latlng, z) {
       const n = 2 ** z;
@@ -222,7 +196,7 @@
     let zoomCheck = 0;
     async function updateNativeZoom() {
       const wanted = Math.min(map.getZoom() + RETINA_OFFSET, 23);
-      if (wanted <= SAFE_ZOOM || !map.hasLayer(esriLayer)) return;
+      if (wanted <= SAFE_ZOOM) return;
       const check = ++zoomCheck;
       const levels = [];
       for (let z = wanted; z > SAFE_ZOOM; z--) levels.push(z);
@@ -237,95 +211,16 @@
       const i = found.indexOf(true);
       const native = (i === -1 ? SAFE_ZOOM : levels[i]) - RETINA_OFFSET;
       const zoom = map.getZoom();
-      const changed = Math.min(zoom, native) !== Math.min(zoom, esriLayer.options.maxNativeZoom);
-      esriLayer.options.maxNativeZoom = native;
-      if (changed && map.hasLayer(esriLayer)) {
+      const changed = Math.min(zoom, native) !== Math.min(zoom, imagery.options.maxNativeZoom);
+      imagery.options.maxNativeZoom = native;
+      if (changed) {
         // Pas redraw() : il garde les limites de l'ancien niveau et n'affiche rien quand le niveau augmente.
-        esriLayer.remove();
-        esriLayer.addTo(map);
+        imagery.remove();
+        imagery.addTo(map);
       }
     }
 
-    // Photos aériennes du gouvernement du Québec : hors du Québec, le service renvoie un fond
-    // grossier, uni au zoom 18. On masque alors le bouton et on revient à Esri.
-    const btnSource = document.getElementById('btn-source');
-    let preferQc = false;
-    try { preferQc = localStorage.getItem('golfrange-source') === 'qc'; } catch (e) {}
-    let qcAvailable = true;
-    const qcCache = {};
-
-    async function isQcTileEmpty(url) {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const bitmap = await createImageBitmap(await res.blob());
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 16;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0, 16, 16);
-      const px = ctx.getImageData(0, 0, 16, 16).data;
-      return px.every((v, i) => Math.abs(v - px[i % 4]) <= 2);
-    }
-    async function updateQcAvailable() {
-      const t = tileXY(map.getCenter(), 18);
-      const areaKey = (tile) => (tile.x >> 2) + '/' + (tile.y >> 2); // zones d'environ 400 m
-      const key = areaKey(t);
-      if (!(key in qcCache)) {
-        try {
-          qcCache[key] = !(await isQcTileEmpty(QC_TILES.replace('{z}', 18).replace('{y}', t.y).replace('{x}', t.x)));
-        } catch (e) {
-          return; // réseau faible : on ne change rien
-        }
-      }
-      if (areaKey(tileXY(map.getCenter(), 18)) !== key) return; // la carte a bougé entre-temps
-      qcAvailable = qcCache[key];
-      applySource();
-    }
-    function applySource() {
-      const useQc = preferQc && qcAvailable;
-      const layer = useQc ? qcLayer : esriLayer;
-      btnSource.hidden = !qcAvailable;
-      btnSource.setAttribute('aria-pressed', useQc);
-      if (map.hasLayer(layer)) return;
-      map.removeLayer(useQc ? esriLayer : qcLayer);
-      layer.addTo(map);
-      updateNativeZoom();
-    }
-    function toggleSource() {
-      preferQc = !preferQc;
-      try { localStorage.setItem('golfrange-source', preferQc ? 'qc' : 'esri'); } catch (e) {}
-      applySource();
-      showNotice(preferQc ? 'Photos du Québec' : 'Photos satellite');
-    }
-
-    // Appui long d'une seconde : un toucher accidentel ne change rien.
-    const HOLD_MS = 1000;
-    let holdTimer = null;
-    function cancelHold() {
-      clearTimeout(holdTimer);
-      holdTimer = null;
-      btnSource.classList.remove('holding');
-    }
-    btnSource.addEventListener('pointerdown', () => {
-      cancelHold();
-      btnSource.classList.add('holding');
-      holdTimer = setTimeout(() => { cancelHold(); toggleSource(); }, HOLD_MS);
-    });
-    btnSource.addEventListener('pointerup', () => {
-      if (holdTimer) showNotice('Maintenir QC pour changer de photos');
-      cancelHold();
-    });
-    btnSource.addEventListener('pointerleave', cancelHold);
-    btnSource.addEventListener('pointercancel', cancelHold);
-    btnSource.addEventListener('contextmenu', (e) => e.preventDefault());
-    // Clavier et VoiceOver : pas d'appui long possible, l'activation est déjà volontaire.
-    btnSource.addEventListener('click', (e) => { if (e.detail === 0) toggleSource(); });
-
-    applySource();
-    updateQcAvailable();
-    map.on('moveend', () => {
-      updateNativeZoom();
-      updateQcAvailable();
-    });
+    map.on('moveend', updateNativeZoom);
 
     const statusEl = document.getElementById('status');
     const panelEl = document.getElementById('panel');
@@ -339,21 +234,9 @@
     let line = null;
     let centeredOnce = false;
 
-    let status = { text: statusEl.textContent, warn: false };
-    let noticeTimer = null;
-    function paintStatus({ text, warn }) {
+    function setStatus(text, warn) {
       statusEl.textContent = text;
       statusEl.className = warn ? 'warn' : '';
-    }
-    function setStatus(text, warn) {
-      status = { text, warn };
-      if (!noticeTimer) paintStatus(status);
-    }
-    // Message bref, à la place de l'état du GPS.
-    function showNotice(text) {
-      clearTimeout(noticeTimer);
-      paintStatus({ text, warn: true });
-      noticeTimer = setTimeout(() => { noticeTimer = null; paintStatus(status); }, 2500);
     }
 
     function render() {
