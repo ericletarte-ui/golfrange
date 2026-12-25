@@ -58,6 +58,9 @@
     }
     .controls button:active { transform: scale(0.94); }
     .controls button:disabled { opacity: 0.4; }
+    .controls button[hidden] { display: none; }
+    #btn-source { font-size: 17px; font-weight: 700; }
+    #btn-source[aria-pressed="true"] { background: var(--accent); color: #1a1a1a; }
 
     .status {
       position: absolute;
@@ -122,6 +125,7 @@
   <div class="controls">
     <button id="btn-center" type="button" aria-label="Me centrer" title="Me centrer">◎</button>
     <button id="btn-clear" type="button" aria-label="Effacer la cible" title="Effacer la cible" disabled>✕</button>
+    <button id="btn-source" type="button" aria-label="Photos du gouvernement du Québec" title="Photos du gouvernement du Québec" aria-pressed="false">QC</button>
   </div>
 
   <div class="panel" id="panel">
@@ -160,17 +164,27 @@
       },
     });
 
-    const imagery = new SeamlessTileLayer(ESRI + '/tile/{z}/{y}/{x}', {
-      tileSize: 256 >> RETINA_OFFSET,
-      zoomOffset: RETINA_OFFSET,
-      maxNativeZoom: 19 - RETINA_OFFSET,
-      maxZoom: MAX_ZOOM,
-      attribution: 'Imagerie © Esri, Maxar, Earthstar Geographics',
-    }).addTo(map);
+    const ESRI_TILES = ESRI + '/tile/{z}/{y}/{x}?blankTile=false'; // 404 au lieu d'une tuile grise si l'image manque
+    const ESRI_CREDIT = 'Imagerie © Esri, Maxar, Earthstar Geographics';
+    const QC_TILES = 'https://servicesmatriciels.mern.gouv.qc.ca/erdas-iws/ogc/wmts/imagerie_continue/Imagerie_GQ/default/GoogleMapsCompatibleExt2:epsg:3857/{z}/{y}/{x}.jpg';
+    const SAFE_ZOOM = 17; // niveau Esri disponible à peu près partout
 
-    // La résolution maximale de l'imagerie Esri varie selon l'endroit (19 à 23).
-    // On demande à Esri le niveau le plus détaillé disponible au centre de la carte.
-    const nativeZoomCache = {};
+    // Fond de secours, sous l'imagerie : visible seulement là où une tuile manque.
+    L.tileLayer(ESRI_TILES, { maxNativeZoom: SAFE_ZOOM, maxZoom: MAX_ZOOM, zIndex: 1 }).addTo(map);
+
+    function makeImagery(url, nativeZoom, attribution) {
+      return new SeamlessTileLayer(url, {
+        tileSize: 256 >> RETINA_OFFSET,
+        zoomOffset: RETINA_OFFSET,
+        maxNativeZoom: nativeZoom - RETINA_OFFSET,
+        maxZoom: MAX_ZOOM,
+        zIndex: 2,
+        attribution,
+      });
+    }
+    const esriLayer = makeImagery(ESRI_TILES, 18, ESRI_CREDIT);
+    const qcLayer = makeImagery(QC_TILES, 20, 'Imagerie © Gouvernement du Québec (CC BY 4.0)');
+
     function tileXY(latlng, z) {
       const n = 2 ** z;
       const lat = latlng.lat * Math.PI / 180;
@@ -179,33 +193,99 @@
         y: Math.floor((1 - Math.log(Math.tan(lat) + 1 / Math.cos(lat)) / Math.PI) / 2 * n),
       };
     }
-    async function hasTile(latlng, z) {
-      const t = tileXY(latlng, z);
-      try {
-        const res = await fetch(ESRI + '/tilemap/' + z + '/' + t.y + '/' + t.x + '/1/1');
-        const json = await res.json();
-        return json.data && json.data[0] === 1;
-      } catch (e) {
-        return false;
-      }
+
+    // La résolution maximale d'Esri varie selon l'endroit (environ 17 à 23). On cherche le niveau
+    // le plus détaillé disponible sur toute la zone visible.
+    async function hasTiles(bounds, z) {
+      const a = tileXY(bounds.getNorthWest(), z);
+      const b = tileXY(bounds.getSouthEast(), z);
+      const res = await fetch(ESRI + '/tilemap/' + [z, a.y, a.x, b.x - a.x + 1, b.y - a.y + 1].join('/'));
+      const json = await res.json();
+      return Array.isArray(json.data) && json.data.every((v) => v === 1);
     }
+    let zoomCheck = 0;
     async function updateNativeZoom() {
-      const center = map.getCenter();
-      const area = tileXY(center, 15);
-      const key = area.x + '/' + area.y;
-      if (!(key in nativeZoomCache)) {
-        const levels = [23, 22, 21, 20];
-        const found = await Promise.all(levels.map((z) => hasTile(center, z)));
-        const i = found.indexOf(true);
-        nativeZoomCache[key] = i === -1 ? 19 : levels[i];
+      const wanted = Math.min(map.getZoom() + RETINA_OFFSET, 23);
+      if (wanted <= SAFE_ZOOM || !map.hasLayer(esriLayer)) return;
+      const check = ++zoomCheck;
+      const levels = [];
+      for (let z = wanted; z > SAFE_ZOOM; z--) levels.push(z);
+      let found;
+      try {
+        const bounds = map.getBounds();
+        found = await Promise.all(levels.map((z) => hasTiles(bounds, z)));
+      } catch (e) {
+        return; // réseau faible : on garde le niveau actuel
       }
-      const native = nativeZoomCache[key] - RETINA_OFFSET;
-      if (imagery.options.maxNativeZoom !== native) {
-        imagery.options.maxNativeZoom = native;
-        imagery.redraw();
+      if (check !== zoomCheck) return; // la carte a bougé entre-temps
+      const i = found.indexOf(true);
+      const native = (i === -1 ? SAFE_ZOOM : levels[i]) - RETINA_OFFSET;
+      const zoom = map.getZoom();
+      const changed = Math.min(zoom, native) !== Math.min(zoom, esriLayer.options.maxNativeZoom);
+      esriLayer.options.maxNativeZoom = native;
+      if (changed && map.hasLayer(esriLayer)) {
+        // Pas redraw() : il garde les limites de l'ancien niveau et n'affiche rien quand le niveau augmente.
+        esriLayer.remove();
+        esriLayer.addTo(map);
       }
     }
-    map.on('moveend', updateNativeZoom);
+
+    // Photos aériennes du gouvernement du Québec : hors du Québec, le service renvoie un fond
+    // grossier, uni au zoom 18. On masque alors le bouton et on revient à Esri.
+    const btnSource = document.getElementById('btn-source');
+    let preferQc = false;
+    try { preferQc = localStorage.getItem('golfrange-source') === 'qc'; } catch (e) {}
+    let qcAvailable = true;
+    const qcCache = {};
+
+    async function isQcTileEmpty(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const bitmap = await createImageBitmap(await res.blob());
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0, 16, 16);
+      const px = ctx.getImageData(0, 0, 16, 16).data;
+      return px.every((v, i) => Math.abs(v - px[i % 4]) <= 2);
+    }
+    async function updateQcAvailable() {
+      const t = tileXY(map.getCenter(), 18);
+      const areaKey = (tile) => (tile.x >> 2) + '/' + (tile.y >> 2); // zones d'environ 400 m
+      const key = areaKey(t);
+      if (!(key in qcCache)) {
+        try {
+          qcCache[key] = !(await isQcTileEmpty(QC_TILES.replace('{z}', 18).replace('{y}', t.y).replace('{x}', t.x)));
+        } catch (e) {
+          return; // réseau faible : on ne change rien
+        }
+      }
+      if (areaKey(tileXY(map.getCenter(), 18)) !== key) return; // la carte a bougé entre-temps
+      qcAvailable = qcCache[key];
+      applySource();
+    }
+    function applySource() {
+      const useQc = preferQc && qcAvailable;
+      const layer = useQc ? qcLayer : esriLayer;
+      btnSource.hidden = !qcAvailable;
+      btnSource.setAttribute('aria-pressed', useQc);
+      if (map.hasLayer(layer)) return;
+      map.removeLayer(useQc ? esriLayer : qcLayer);
+      layer.addTo(map);
+      updateNativeZoom();
+    }
+    btnSource.addEventListener('click', () => {
+      preferQc = !preferQc;
+      try { localStorage.setItem('golfrange-source', preferQc ? 'qc' : 'esri'); } catch (e) {}
+      applySource();
+    });
+
+    applySource();
+    updateQcAvailable();
+    map.on('moveend', () => {
+      updateNativeZoom();
+      updateQcAvailable();
+    });
 
     const statusEl = document.getElementById('status');
     const panelEl = document.getElementById('panel');
