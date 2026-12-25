@@ -44,7 +44,7 @@
       flex-direction: column;
       gap: 10px;
     }
-    .controls button {
+    .controls button, .status button {
       width: 52px;
       height: 52px;
       border: 0;
@@ -56,9 +56,9 @@
       box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
       -webkit-tap-highlight-color: transparent;
     }
-    .controls button:active { transform: scale(0.94); }
+    .controls button:active, .status button:active { transform: scale(0.94); }
     .controls button:disabled { opacity: 0.4; }
-    .controls button[hidden] { display: none; }
+    .status button[hidden] { display: none; }
     #btn-source {
       position: relative; overflow: hidden;
       font-size: 17px; font-weight: 700;
@@ -79,7 +79,11 @@
       right: calc(env(safe-area-inset-right) + 76px);
       z-index: 1000;
       pointer-events: none;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
     }
+    .status button { flex: none; pointer-events: auto; }
     .status span {
       display: inline-block;
       padding: 6px 10px;
@@ -130,12 +134,14 @@
 <body>
   <div id="map"></div>
 
-  <div class="status"><span id="status">Recherche GPS…</span></div>
+  <div class="status">
+    <button id="btn-source" type="button" aria-label="Photos du gouvernement du Québec" title="Maintenir pour changer de photos" aria-pressed="false">QC</button>
+    <span id="status">Recherche GPS…</span>
+  </div>
 
   <div class="controls">
     <button id="btn-center" type="button" aria-label="Me centrer" title="Me centrer">◎</button>
     <button id="btn-clear" type="button" aria-label="Effacer la cible" title="Effacer la cible" disabled>✕</button>
-    <button id="btn-source" type="button" aria-label="Photos du gouvernement du Québec" title="Maintenir pour changer de photos" aria-pressed="false">QC</button>
   </div>
 
   <div class="panel" id="panel">
