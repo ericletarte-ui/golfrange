@@ -59,7 +59,17 @@
     .controls button:active { transform: scale(0.94); }
     .controls button:disabled { opacity: 0.4; }
     .controls button[hidden] { display: none; }
-    #btn-source { font-size: 17px; font-weight: 700; }
+    #btn-source {
+      position: relative; overflow: hidden;
+      font-size: 17px; font-weight: 700;
+      touch-action: none; -webkit-touch-callout: none;
+    }
+    /* Remplissage visible pendant l'appui long */
+    #btn-source::after {
+      content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 0;
+      background: rgba(255, 255, 255, 0.45);
+    }
+    #btn-source.holding::after { height: 100%; transition: height 1s linear; }
     #btn-source[aria-pressed="true"] { background: var(--accent); color: #1a1a1a; }
 
     .status {
@@ -125,7 +135,7 @@
   <div class="controls">
     <button id="btn-center" type="button" aria-label="Me centrer" title="Me centrer">◎</button>
     <button id="btn-clear" type="button" aria-label="Effacer la cible" title="Effacer la cible" disabled>✕</button>
-    <button id="btn-source" type="button" aria-label="Photos du gouvernement du Québec" title="Photos du gouvernement du Québec" aria-pressed="false">QC</button>
+    <button id="btn-source" type="button" aria-label="Photos du gouvernement du Québec" title="Maintenir pour changer de photos" aria-pressed="false">QC</button>
   </div>
 
   <div class="panel" id="panel">
@@ -274,11 +284,35 @@
       layer.addTo(map);
       updateNativeZoom();
     }
-    btnSource.addEventListener('click', () => {
+    function toggleSource() {
       preferQc = !preferQc;
       try { localStorage.setItem('golfrange-source', preferQc ? 'qc' : 'esri'); } catch (e) {}
       applySource();
+      showNotice(preferQc ? 'Photos du Québec' : 'Photos satellite');
+    }
+
+    // Appui long d'une seconde : un toucher accidentel ne change rien.
+    const HOLD_MS = 1000;
+    let holdTimer = null;
+    function cancelHold() {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+      btnSource.classList.remove('holding');
+    }
+    btnSource.addEventListener('pointerdown', () => {
+      cancelHold();
+      btnSource.classList.add('holding');
+      holdTimer = setTimeout(() => { cancelHold(); toggleSource(); }, HOLD_MS);
     });
+    btnSource.addEventListener('pointerup', () => {
+      if (holdTimer) showNotice('Maintenir QC pour changer de photos');
+      cancelHold();
+    });
+    btnSource.addEventListener('pointerleave', cancelHold);
+    btnSource.addEventListener('pointercancel', cancelHold);
+    btnSource.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Clavier et VoiceOver : pas d'appui long possible, l'activation est déjà volontaire.
+    btnSource.addEventListener('click', (e) => { if (e.detail === 0) toggleSource(); });
 
     applySource();
     updateQcAvailable();
@@ -299,9 +333,21 @@
     let line = null;
     let centeredOnce = false;
 
-    function setStatus(text, warn) {
+    let status = { text: statusEl.textContent, warn: false };
+    let noticeTimer = null;
+    function paintStatus({ text, warn }) {
       statusEl.textContent = text;
       statusEl.className = warn ? 'warn' : '';
+    }
+    function setStatus(text, warn) {
+      status = { text, warn };
+      if (!noticeTimer) paintStatus(status);
+    }
+    // Message bref, à la place de l'état du GPS.
+    function showNotice(text) {
+      clearTimeout(noticeTimer);
+      paintStatus({ text, warn: true });
+      noticeTimer = setTimeout(() => { noticeTimer = null; paintStatus(status); }, 2500);
     }
 
     function render() {
